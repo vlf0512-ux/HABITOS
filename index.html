@@ -1709,11 +1709,19 @@
     for(const [key,label,defaultTime] of notificationTypes){
       const p = prefs[key] || {};
       const row = document.createElement('div');
-      row.innerHTML = '<label><input type="checkbox"> '+label+'</label><input class="fld" type="time"><select class="fld"><option value="0">Todos os dias</option>'+['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'].map((d,i)=>'<option value="'+(i+1)+'">'+d+'</option>').join('')+'</select>';
-      const [enabled,time,day] = row.querySelectorAll('input,select');
-      enabled.checked = !!p.enabled; time.value = p.time || defaultTime; day.value = String(p.day || 0);
-      const save = ()=>{ prefs[key] = {enabled:enabled.checked,time:time.value || defaultTime,day:Number(day.value)}; persist(); };
-      enabled.onchange = time.onchange = day.onchange = save;
+      row.innerHTML = '<label><input type="checkbox"> '+label+'</label><input class="fld" type="time"><div style="display:flex;gap:4px;justify-content:space-between;margin:8px 0;"></div>';
+      const [enabled,time] = row.querySelectorAll('input');
+      const days = new Set(Array.isArray(p.days) ? p.days : p.day ? [p.day] : [1,2,3,4,5,6,7]);
+      enabled.checked = !!p.enabled; time.value = p.time || defaultTime;
+      const save = ()=>{ prefs[key] = {enabled:enabled.checked,time:time.value || defaultTime,days:[...days].sort()}; persist(); };
+      enabled.onchange = time.onchange = save;
+      const strip = row.querySelector('div');
+      ['S','T','Q','Q','S','S','D'].forEach((letter,i)=>{
+        const day = (i+1)%7+1, btn = document.createElement('button');
+        btn.type = 'button'; btn.textContent = letter; btn.title = ['Segunda','Terça','Quarta','Quinta','Sexta','Sábado','Domingo'][i]; btn.setAttribute('aria-label',btn.title);
+        const paint = ()=>{btn.setAttribute('aria-pressed',String(days.has(day))); btn.style.cssText='flex:1;min-width:0;aspect-ratio:1;max-width:42px;border-radius:50%;border:1px solid var(--border);font-weight:600;background:'+(days.has(day)?'#8950d0':'transparent')+';color:'+(days.has(day)?'#fff':'var(--text)');};
+        btn.onclick = ()=>{if(days.has(day)) days.delete(day); else days.add(day); paint(); save();}; paint(); strip.appendChild(btn);
+      });
       box.appendChild(row);
     }
     const b = document.createElement('button'); b.className = 'btn-main'; b.textContent = 'Autorizar notificações no iPhone'; b.onclick = enableNativeNotifications; box.appendChild(b);
@@ -1735,8 +1743,9 @@
       for(const [key,label,defaultTime,title,body] of notificationTypes){
         const p = notificationPrefs()[key]; if(!p?.enabled) continue;
         const [hour,minute] = (p.time || defaultTime).split(':').map(Number);
-        const on = {hour,minute,second:0}; if(p.day) on.weekday = p.day;
-        items.push({title,body,on});
+        const days = Array.isArray(p.days) ? p.days : p.day ? [p.day] : [1,2,3,4,5,6,7];
+        if(days.length === 7) items.push({title,body,on:{hour,minute,second:0}});
+        else for(const weekday of days) items.push({title,body,on:{hour,minute,second:0,weekday}});
       }
       const signature = JSON.stringify(items);
       if(signature === notificationSignature) return;

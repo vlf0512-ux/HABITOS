@@ -1483,6 +1483,14 @@
   const urlCache = {};
   async function photoUrls(p){
     if(urlCache[p.id]) return urlCache[p.id];
+    if(p.cloud && sb){
+      try{
+        const base = currentUserId + '/' + p.id;
+        const results = await Promise.all([sb.storage.from('evolucao').download(base+'/full.jpg'),sb.storage.from('evolucao').download(base+'/thumb.jpg')]);
+        if(results[0].error) throw results[0].error;
+        return urlCache[p.id] = {full:URL.createObjectURL(results[0].data),thumb:URL.createObjectURL(results[1].data || results[0].data)};
+      }catch(err){ return null; }
+    }
     let r; try{ r = await idb.get(String(p.id)); }catch(err){ return null; }
     if(!r) return null;
     return urlCache[p.id] = { full:URL.createObjectURL(r.full), thumb:URL.createObjectURL(r.thumb || r.full) };
@@ -1556,21 +1564,30 @@
       box.appendChild(card);
       byId('dCancel').onclick = ()=>{ URL.revokeObjectURL(draft.url); draft = null; renderEvo(); };
       byId('dPost').onclick = async ()=>{
-        const id = Date.now(), w = parseFloat(byId('dW').value);
-        try{ await idb.set(String(id), { full:draft.full, thumb:draft.thumb }); }catch(err){ toast('Sem espaço para salvar a foto.'); return; }
-        const old = postFor(selDate);
-        if(old){ if(old.photo) idb.del(String(old.id)); delete urlCache[old.id]; extra.evo.posts = extra.evo.posts.filter(x => x.id !== old.id); }
-        extra.evo.posts.push({ id, date:selDate, weight:isNaN(w) ? (old ? old.weight : null) : w, note:byId('dN').value.trim(), photo:true });
-        URL.revokeObjectURL(draft.url); draft = null; persist(); renderEvo();
+        const id = Date.now(), w = parseFloat(byId('dW').value), note = byId('dN').value.trim(), date = selDate, image = draft;
+        const button = byId('dPost'); button.disabled = true;
+        try{
+          if(sb){
+            const base = currentUserId + '/' + id;
+            for(const [name,blob] of [['full.jpg',image.full],['thumb.jpg',image.thumb]]){
+              const {error} = await sb.storage.from('evolucao').upload(base+'/'+name,blob,{contentType:'image/jpeg',upsert:false});
+              if(error) throw error;
+            }
+          }else await idb.set(String(id), {full:image.full,thumb:image.thumb});
+        }catch(err){ button.disabled = false; toast('Não foi possível enviar a foto. Tente novamente.'); return; }
+        const old = postFor(date);
+        if(old){ delete urlCache[old.id]; extra.evo.posts = extra.evo.posts.filter(x => x.id !== old.id); }
+        extra.evo.posts.push({ id, date, weight:isNaN(w) ? (old ? old.weight : null) : w, note, photo:true, cloud:!!sb });
+        URL.revokeObjectURL(image.url); if(draft === image) draft = null; persist(); renderEvo();
       };
     }else if(p && p.photo){
       const hora = new Date(p.id).toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
       card.innerHTML = `<div class="day-photo" id="dPhoto"><div class="day-top"><span>${label}</span>${p.weight != null ? `<b>${p.weight} kg</b>` : ''}</div>${p.note ? `<div class="day-cap">${esc(p.note)}</div>` : ''}</div>
         <div class="day-foot"><span class="item-sub">Postado às ${hora}</span><span class="link-del" id="dDel">Excluir</span></div>`;
       box.appendChild(card);
-      photoUrls(p).then(u => { if(u) byId('dPhoto').style.backgroundImage = `url(${u.full})`; });
+      photoUrls(p).then(u => { const el = card.querySelector('#dPhoto'); if(u && el) el.style.backgroundImage = `url(${u.full})`; });
       byId('dDel').onclick = ()=> showConfirm('Excluir a foto deste dia?', ()=>{
-        idb.del(String(p.id)); delete urlCache[p.id]; extra.evo.posts = extra.evo.posts.filter(x => x.id !== p.id); persist(); renderEvo();
+        if(!p.cloud) idb.del(String(p.id)); delete urlCache[p.id]; extra.evo.posts = extra.evo.posts.filter(x => x.id !== p.id); persist(); renderEvo();
       });
     }else{
       card.innerHTML = `<div class="day-empty"><p style="text-transform:capitalize;margin-bottom:4px;color:var(--text);font-weight:600;">${label}</p><p>${p && p.weight != null ? `Registro de ${p.weight} kg, sem foto.` : 'Nenhuma foto neste dia.'}</p><button class="btn-main" id="dPick">Postar foto</button></div>`;
@@ -1587,8 +1604,8 @@
     const diff = (a.weight != null && b.weight != null) ? b.weight - a.weight : null;
     box.innerHTML = `<div class="eyebrow" style="margin-top:22px;"><span>Comparativo do mês</span><span class="stat">${diff !== null ? (diff > 0 ? '+' : '') + diff.toFixed(1) + ' kg' : ''}</span></div>
       <div class="compare"><div id="cmpA"><small>${fmtDate(a.date)}</small></div><div id="cmpB"><small>${fmtDate(b.date)}</small></div></div>`;
-    photoUrls(a).then(u => { if(u) byId('cmpA').style.backgroundImage = `url(${u.full})`; });
-    photoUrls(b).then(u => { if(u) byId('cmpB').style.backgroundImage = `url(${u.full})`; });
+    { const el = byId('cmpA'); photoUrls(a).then(u => { if(u && el) el.style.backgroundImage = `url(${u.full})`; }); }
+    { const el = byId('cmpB'); photoUrls(b).then(u => { if(u && el) el.style.backgroundImage = `url(${u.full})`; }); }
   }
 
   // ---- Perfil ----

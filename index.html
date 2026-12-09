@@ -685,7 +685,7 @@
       <div class="form-col">
         <input class="fld" type="text" id="remText" placeholder="O que lembrar?">
         <input class="fld" type="datetime-local" id="remAt">
-        <button class="btn-main" id="remAdd">Adicionar lembrete</button>
+        <select class="fld" id="remRepeat"><option value="once">Uma vez</option><option value="daily">Diariamente</option><option value="weekly">Semanalmente</option></select><button class="btn-main" id="remAdd">Adicionar lembrete</button>
         <button class="btn-main btn-ghost" id="remPermBtn">Ativar notificações</button>
       </div>
       <div id="remList"></div>
@@ -863,7 +863,7 @@
   function applyCloud(d){
     templates = d.templates || DEFAULT_TEMPLATES; completions = d.completions || {}; water = d.water || {}; runs = d.runs || [];
     trainTemplates = d.trainTemplates || {A:[],B:[],C:[],D:[]}; trainLogs = d.trainLogs || {}; profile = d.profile || {nickname:'',photo:null}; extra = normExtra(d.extra);
-    saveAllLocal(); renderAll();
+    saveAllLocal(); renderAll(); syncNativeNotifications();
   }
   function pushToCloud(){
     if(!sb || !currentUserId) return;
@@ -960,6 +960,7 @@
   function persist(){
     saveAllLocal();
     pushToCloud();
+    syncNativeNotifications();
   }
 
   const now = new Date();
@@ -1626,8 +1627,10 @@
       <div class="eyebrow" style="margin-top:22px;"><span>Ranks</span><span class="stat">${xp} XP</span></div><div class="card">${ladder}</div>
       <div class="eyebrow" style="margin-top:22px;"><span>Como ganhar XP</span></div>
       <div class="card xp-rules"><div><b>+10</b>por missão concluída</div><div><b>+2</b>por copo de água</div><div><b>+15</b>por km corrido</div><div><b>+5</b>por série de treino</div><p>O XP zera no dia 1 de cada mês e o rank é recalculado.</p></div>
+      <div class="eyebrow" style="margin-top:22px;"><span>Notificações</span></div><div class="card"><div class="form-col" id="notifySettings"></div></div>
       <div class="eyebrow" style="margin-top:22px;"><span>Dados</span></div>
       <div class="card"><div class="form-col"><button class="btn-main btn-ghost" id="expBtn">Exportar backup</button><button class="btn-main btn-ghost" id="impBtn">Importar backup</button><input type="file" id="impFile" accept="application/json" style="display:none;"><div class="item-sub" style="font-family:'Inter',sans-serif;">Dados sincronizados quando online. O backup não inclui as fotos de evolução.</div></div></div>`;
+    renderNotificationSettings();
     byId('expBtn').onclick = ()=>{
       const data = { app:'habitos', templates, completions, water, runs, trainTemplates, trainLogs, profile, extra };
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:'application/json'}));
@@ -1675,21 +1678,85 @@
   // ---- Lembretes ----
   byId('remAdd').onclick = ()=>{
     const t = byId('remText').value.trim(), at = byId('remAt').value; if(!t || !at) return;
-    extra.rem.push({ id:Date.now(), text:t, at, fired:false });
+    extra.rem.push({ id:Date.now(), text:t, at, repeat:byId('remRepeat').value, fired:false });
     byId('remText').value = ''; byId('remAt').value = ''; persist(); renderRem();
   };
   byId('remPermBtn').onclick = async ()=>{
+    if(window.habitosNotifications){ await enableNativeNotifications(); return; }
     if(!('Notification' in window)){ toast('Este navegador não suporta notificações.'); return; }
     await Notification.requestPermission(); renderRem();
   };
+  const notificationTypes = [
+    ['train','Treino','18:00','Hora de treinar','Confira seu treino programado.'],
+    ['evo','Evolução física','20:00','Registre sua evolução','Adicione seu peso ou foto de evolução.'],
+    ['habits','Hábitos pendentes','21:00','Confira seus hábitos','Veja se ainda há missões pendentes hoje.'],
+    ['water','Água','10:00','Hora de beber água','Lembre-se de se hidratar.']
+  ];
+  let notificationTimer, notificationSignature = '';
+  function notificationPrefs(){ return extra.notifications || (extra.notifications = {}); }
+  async function enableNativeNotifications(){
+    if(!window.habitosNotifications){ toast('Ative pelo aplicativo atualizado no iPhone.'); return; }
+    try{
+      const p = await window.habitosNotifications.request();
+      toast(p === 'granted' ? 'Notificações autorizadas.' : 'Autorize as notificações nos Ajustes do iPhone.');
+      notificationSignature = ''; syncNativeNotifications();
+    }catch(e){ toast('Não foi possível ativar as notificações.'); }
+  }
+  function renderNotificationSettings(){
+    const box = byId('notifySettings'); if(!box) return;
+    box.innerHTML = '';
+    const prefs = notificationPrefs();
+    for(const [key,label,defaultTime] of notificationTypes){
+      const p = prefs[key] || {};
+      const row = document.createElement('div');
+      row.innerHTML = '<label><input type="checkbox"> '+label+'</label><input class="fld" type="time"><select class="fld"><option value="0">Todos os dias</option>'+['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'].map((d,i)=>'<option value="'+(i+1)+'">'+d+'</option>').join('')+'</select>';
+      const [enabled,time,day] = row.querySelectorAll('input,select');
+      enabled.checked = !!p.enabled; time.value = p.time || defaultTime; day.value = String(p.day || 0);
+      const save = ()=>{ prefs[key] = {enabled:enabled.checked,time:time.value || defaultTime,day:Number(day.value)}; persist(); };
+      enabled.onchange = time.onchange = day.onchange = save;
+      box.appendChild(row);
+    }
+    const b = document.createElement('button'); b.className = 'btn-main'; b.textContent = 'Autorizar notificações no iPhone'; b.onclick = enableNativeNotifications; box.appendChild(b);
+    const info = document.createElement('div'); info.className = 'item-sub'; info.textContent = 'Os horários são sincronizados. Abra o app no iPhone para aplicar alterações feitas no computador.'; box.appendChild(info);
+  }
+  function syncNativeNotifications(){
+    clearTimeout(notificationTimer);
+    notificationTimer = setTimeout(async()=>{
+      if(!window.habitosNotifications || !currentUserId || (sb && !cloudReady)) return;
+      const items = [], now = Date.now();
+      for(const r of extra.rem){
+        const d = new Date(r.at); if(!Number.isFinite(+d)) continue;
+        if(r.repeat === 'daily' || r.repeat === 'weekly'){
+          const on = {hour:d.getHours(),minute:d.getMinutes(),second:0};
+          if(r.repeat === 'weekly') on.weekday = d.getDay()+1;
+          items.push({title:'Lembrete',body:r.text,on});
+        }else if(+d > now) items.push({title:'Lembrete',body:r.text,at:d.toISOString()});
+      }
+      for(const [key,label,defaultTime,title,body] of notificationTypes){
+        const p = notificationPrefs()[key]; if(!p?.enabled) continue;
+        const [hour,minute] = (p.time || defaultTime).split(':').map(Number);
+        const on = {hour,minute,second:0}; if(p.day) on.weekday = p.day;
+        items.push({title,body,on});
+      }
+      const signature = JSON.stringify(items);
+      if(signature === notificationSignature) return;
+      try{
+        if(await window.habitosNotifications.permission() !== 'granted') return;
+        await window.habitosNotifications.replace(items); notificationSignature = signature;
+        if(items.length > 60) toast('Limite de 60 notificações agendadas.');
+      }catch(e){ notificationSignature = ''; toast('Não foi possível agendar as notificações.'); }
+    },350);
+  }
+  window.addEventListener('habitos-native-ready',syncNativeNotifications);
   function renderRem(){
+    if(window.habitosNotifications) window.habitosNotifications.permission().then(p=>{byId('remPerm').textContent = p === 'granted' ? 'notificações ativas' : 'notificações desligadas';}).catch(()=>{});
     byId('remPerm').textContent = 'Notification' in window ? (Notification.permission === 'granted' ? 'notificações ativas' : 'notificações desligadas') : '';
     const list = [...extra.rem].sort((a,b)=> a.at.localeCompare(b.at));
     const box = byId('remList'); box.innerHTML = list.length ? '' : '<div class="empty-hint">Nenhum lembrete.</div>';
     list.forEach(r=>{
       const [d, tm] = r.at.split('T');
       const row = document.createElement('div'); row.className = 'item-row';
-      row.innerHTML = `<div class="item-main" style="${r.fired ? 'color:var(--text-dimmer);' : ''}">${esc(r.text)}<div class="item-sub">${fmtDate(d)} · ${tm}${r.fired ? ' · avisado' : ''}</div></div><div class="exercise-trash">×</div>`;
+      row.innerHTML = `<div class="item-main" style="${r.fired ? 'color:var(--text-dimmer);' : ''}">${esc(r.text)}<div class="item-sub">${fmtDate(d)} · ${tm}${r.repeat === 'daily' ? ' · diário' : r.repeat === 'weekly' ? ' · semanal' : r.fired ? ' · avisado' : ''}</div></div><div class="exercise-trash">×</div>`;
       row.querySelector('.exercise-trash').onclick = ()=> showConfirm(`Excluir o lembrete <b>${esc(r.text)}</b>?`, ()=>{ extra.rem = extra.rem.filter(x => x.id !== r.id); persist(); renderRem(); });
       box.appendChild(row);
     });
@@ -1697,7 +1764,7 @@
   function checkReminders(){
     let changed = false;
     extra.rem.forEach(r=>{
-      if(!r.fired && new Date(r.at) <= new Date()){
+      if(!window.HABITOS_NATIVE && (!r.repeat || r.repeat === 'once') && !r.fired && new Date(r.at) <= new Date()){
         r.fired = true; changed = true; toast('Lembrete: ' + r.text);
         try{ if(Notification.permission === 'granted') new Notification('Lembrete', { body:r.text }); }catch(e){}
       }
@@ -1738,6 +1805,7 @@
         else { saveJSON('habits_pending',null); applyCloud(row?.data || blank); }
       }else applyCloud(row?.data || blank);
       cloudReady = true;
+      syncNativeNotifications();
       document.getElementById('appRoot').style.display = 'block';
       checkReminders();
       if(dirty) flushCloud();

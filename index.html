@@ -546,7 +546,7 @@
       Continuar com Apple
     </button>
     <div class="auth-divider">ou</div>
-    <input type="text" id="authEmail" placeholder="usuário" autocomplete="username" autocapitalize="none" autocorrect="off">
+    <input type="text" id="authEmail" placeholder="e-mail ou usuário" autocomplete="username" autocapitalize="none" autocorrect="off">
     <div class="pw-wrap"><input type="password" id="authPassword" placeholder="senha" autocomplete="current-password"><span class="pw-toggle" id="pwToggle">Mostrar</span></div>
     <button id="authBtn">Entrar</button>
     <div class="auth-msg" id="authMsg"></div>
@@ -726,7 +726,7 @@
   // ---- Cloud sync (Supabase) ----
   const SUPABASE_URL = 'https://jftalwbhacrjvgpwyrdz.supabase.co';
   const SUPABASE_KEY = 'sb_publishable_QWuyac7OVi0qXQRXtKjzZQ_Kuv4zM3d';
-  const AUTH_ENABLED = false; // login desligado por enquanto: tudo fica salvo só no aparelho
+  const AUTH_ENABLED = true;
   const sb = (AUTH_ENABLED && window.supabase && SUPABASE_URL.startsWith('http'))
     ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
     : null;
@@ -807,12 +807,14 @@
 
   document.getElementById('authBtn').onclick = async ()=>{
     if(!sb) return;
-    const uname = document.getElementById('authEmail').value.trim().toLowerCase().replace(/[^a-z0-9._-]/g,'');
-    const email = uname + '@habitos.app';
+    const rawEmail = document.getElementById('authEmail').value.trim();
+    const uname = rawEmail.toLowerCase().replace(/[^a-z0-9._-]/g,'');
+    const email = rawEmail.includes('@') ? rawEmail.toLowerCase() : uname + '@habitos.app';
     const rawName = document.getElementById('authEmail').value.trim();
     const password = document.getElementById('authPassword').value;
     const btn = document.getElementById('authBtn');
     const msg = document.getElementById('authMsg');
+    if(authMode === 'signup' && !rawEmail.includes('@')){ msg.textContent = 'Use um e-mail real para criar sua conta.'; return; }
     if(uname.length < 3){ msg.textContent = 'Usuário com no mínimo 3 caracteres (letras, números, ponto, _ ou -).'; return; }
     if(!password || password.length < 6){ msg.textContent = 'A senha precisa ter pelo menos 6 caracteres.'; return; }
     const originalText = btn.textContent;
@@ -822,7 +824,7 @@
     if(authMode === 'signin'){
       const { data, error } = await sb.auth.signInWithPassword({ email, password });
       btn.disabled = false; btn.textContent = originalText;
-      if(error){ msg.textContent = /confirm/i.test(error.message) ? 'Conta criada mas ainda não confirmada. Rode o SQL de confirmação no Supabase e tente de novo.' : /fetch|network/i.test(error.message) ? 'Sem conexão com o servidor. Tenta de novo.' : 'Usuário ou senha incorretos.'; return; }
+      if(error){ msg.textContent = /confirm/i.test(error.message) ? 'Confirme seu e-mail antes de entrar.' : /fetch|network/i.test(error.message) ? 'Sem conexão com o servidor. Tenta de novo.' : 'Usuário ou senha incorretos.'; return; }
       if(data.session) showApp(data.session.user);
     }else{
       const { data, error } = await sb.auth.signUp({ email, password, options:{ data:{ display_name: rawName } } });
@@ -831,9 +833,10 @@
       if(data.session){
         showApp(data.session.user);
       }else{
-        msg.textContent = 'Conta criada, mas o Supabase ainda exige confirmação de e-mail. Desligue "Confirm email" em Authentication > Sign In / Providers > Email.';
+        msg.textContent = 'Confirme seu e-mail antes de entrar.';
         authMode = 'signin';
         updateAuthUI();
+        msg.textContent = 'Confirme seu e-mail antes de entrar.';
       }
     }
   };
@@ -852,34 +855,53 @@
     }
     if(state === 'saving'){ syncIndicator.textContent = 'salvando...'; syncIndicator.style.opacity='1'; }
     else if(state === 'saved'){ syncIndicator.textContent = 'salvo na nuvem'; setTimeout(()=>{ syncIndicator.style.opacity='0'; }, 1200); }
-    else if(state === 'error'){ syncIndicator.textContent = 'offline · salvo só no aparelho'; syncIndicator.style.opacity='1'; setTimeout(()=>{ syncIndicator.style.opacity='0'; }, 2500); }
+    else if(state === 'error'){ syncIndicator.textContent = 'não sincronizado · exporte backup se persistir'; syncIndicator.style.opacity='1'; setTimeout(()=>{ syncIndicator.style.opacity='0'; }, 2500); }
   }
 
+  let cloudReady = false, cloudVersion = null, dirty = false, saving = false, revision = 0, refreshing = false;
+  function snapshot(){ return { templates, completions, water, runs, trainTemplates, trainLogs, profile, extra }; }
+  function applyCloud(d){
+    templates = d.templates || DEFAULT_TEMPLATES; completions = d.completions || {}; water = d.water || {}; runs = d.runs || [];
+    trainTemplates = d.trainTemplates || {A:[],B:[],C:[],D:[]}; trainLogs = d.trainLogs || {}; profile = d.profile || {nickname:'',photo:null}; extra = normExtra(d.extra);
+    saveAllLocal(); renderAll();
+  }
   function pushToCloud(){
-    if(!sb) return;
+    if(!sb || !currentUserId) return;
+    dirty = true; revision++;
+    saveJSON('habits_pending', snapshot());
     clearTimeout(syncTimer);
-    flagSyncing('saving');
-    syncTimer = setTimeout(async ()=>{
-      try{
-        const payload = { templates, completions, water, runs, trainTemplates, trainLogs, profile, extra };
-        const { error } = await sb.from('habitos_data').upsert({ id: currentUserId, data:payload, updated_at:new Date().toISOString() });
-        if(error) throw error;
-        flagSyncing('saved');
-      }catch(e){
-        flagSyncing('error');
-      }
-    }, 500);
+    syncTimer = setTimeout(flushCloud, 500);
   }
-
-  async function pullFromCloud(){
-    if(!sb) return null;
+  async function flushCloud(){
+    if(!cloudReady || !dirty || saving || refreshing) return;
+    saving = true; const rev = revision; const payload = JSON.parse(JSON.stringify(snapshot()));
+    flagSyncing('saving');
     try{
-      const { data, error } = await sb.from('habitos_data').select('data').eq('id', currentUserId).single();
-      if(error) throw error;
-      return data ? data.data : null;
-    }catch(e){
-      return null;
-    }
+      const row = {id:currentUserId,data:payload,updated_at:new Date().toISOString()};
+      const query = cloudVersion === null ? sb.from('habitos_data').insert(row) : sb.from('habitos_data').update(row).eq('id',currentUserId).eq('updated_at',cloudVersion);
+      const {data,error} = await query.select('updated_at').maybeSingle();
+      if(error || !data) throw error || new Error('conflict');
+      cloudVersion = data.updated_at;
+      if(rev === revision){ dirty = false; saveJSON('habits_pending',null); flagSyncing('saved'); }
+    }catch(e){ flagSyncing('error'); }
+    finally { saving = false; }
+  }
+  async function pullFromCloud(){
+    if(!sb || !currentUserId) return;
+    const {data,error} = await sb.from('habitos_data').select('data,updated_at').eq('id',currentUserId).maybeSingle();
+    if(error) throw error;
+    return data;
+  }
+  async function refreshCloud(){
+    if(!sb || saving || refreshing || !cloudReady) return;
+    if(dirty){ await flushCloud(); return; }
+    if(document.activeElement?.matches('input,textarea,select')) return;
+    refreshing = true;
+    try{
+      const row = await pullFromCloud();
+      if(!dirty && row && row.updated_at !== cloudVersion){ cloudVersion = row.updated_at; applyCloud(row.data); }
+    }catch(e){ flagSyncing('error'); }
+    finally { refreshing = false; }
   }
 
   const QUOTES = [
@@ -897,11 +919,11 @@
 
   function todayISO(d){ d=d||new Date(); const z=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate()); }
   function loadJSON(key, fallback){
-    try{ const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; }
+    try{ const v = localStorage.getItem(currentUserId && sb ? currentUserId + ':' + key : key); return v ? JSON.parse(v) : fallback; }
     catch(e){ return fallback; }
   }
   function saveJSON(key, val){
-    try{ localStorage.setItem(key, JSON.stringify(val)); }catch(e){}
+    try{ localStorage.setItem(currentUserId && sb ? currentUserId + ':' + key : key, JSON.stringify(val)); }catch(e){}
   }
 
   // ---- Data ----
@@ -1588,7 +1610,7 @@
       <div class="eyebrow" style="margin-top:22px;"><span>Como ganhar XP</span></div>
       <div class="card xp-rules"><div><b>+10</b>por missão concluída</div><div><b>+2</b>por copo de água</div><div><b>+15</b>por km corrido</div><div><b>+5</b>por série de treino</div><p>O XP zera no dia 1 de cada mês e o rank é recalculado.</p></div>
       <div class="eyebrow" style="margin-top:22px;"><span>Dados</span></div>
-      <div class="card"><div class="form-col"><button class="btn-main btn-ghost" id="expBtn">Exportar backup</button><button class="btn-main btn-ghost" id="impBtn">Importar backup</button><input type="file" id="impFile" accept="application/json" style="display:none;"><div class="item-sub" style="font-family:'Inter',sans-serif;">Tudo fica salvo só neste aparelho. O backup não inclui as fotos.</div></div></div>`;
+      <div class="card"><div class="form-col"><button class="btn-main btn-ghost" id="expBtn">Exportar backup</button><button class="btn-main btn-ghost" id="impBtn">Importar backup</button><input type="file" id="impFile" accept="application/json" style="display:none;"><div class="item-sub" style="font-family:'Inter',sans-serif;">Dados sincronizados quando online. O backup não inclui as fotos de evolução.</div></div></div>`;
     byId('expBtn').onclick = ()=>{
       const data = { app:'habitos', templates, completions, water, runs, trainTemplates, trainLogs, profile, extra };
       const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:'application/json'}));
@@ -1684,30 +1706,28 @@
     });
   }
 
-  function startApp(){
+  async function startApp(){
     setupViews();
-    renderAll(); // render local cache instantly so the UI never feels blank
-
-    // then reconcile with the cloud copy, if reachable
-    (async ()=>{
-      const cloud = await pullFromCloud();
-      if(cloud){
-        templates = cloud.templates || DEFAULT_TEMPLATES;
-        completions = cloud.completions || {};
-        water = cloud.water || {};
-        runs = cloud.runs || [];
-        trainTemplates = cloud.trainTemplates || {A:[],B:[],C:[],D:[]};
-        trainLogs = cloud.trainLogs || {};
-        profile = cloud.profile || {nickname:'', photo:null};
-        extra = normExtra(cloud.extra);
-        saveAllLocal();
-        renderAll();
-        checkReminders();
-      }else{
-        // no cloud row reachable yet (offline, or first run) — push whatever we have locally
-        pushToCloud();
-      }
-    })();
+    if(!sb){ renderAll(); return; }
+    document.getElementById('appRoot').style.display = 'none';
+    try{
+      const row = await pullFromCloud();
+      const pending = loadJSON('habits_pending',null);
+      cloudVersion = row?.updated_at || null;
+      const blank = {templates:JSON.parse(JSON.stringify(DEFAULT_TEMPLATES)),profile:{nickname:'',photo:null}};
+      if(pending){
+        const usePending = confirm('Há alterações locais não sincronizadas. OK para recuperar essas alterações; Cancelar para carregar a nuvem.');
+        if(usePending){ applyCloud(pending); dirty = true; revision++; }
+        else { saveJSON('habits_pending',null); applyCloud(row?.data || blank); }
+      }else applyCloud(row?.data || blank);
+      cloudReady = true;
+      document.getElementById('appRoot').style.display = 'block';
+      checkReminders();
+      if(dirty) flushCloud();
+      setInterval(refreshCloud, 5000);
+      window.addEventListener('online',refreshCloud);
+      document.addEventListener('visibilitychange',()=>{if(!document.hidden) refreshCloud();});
+    }catch(e){ currentUserId = null; showAuthScreen('Não foi possível carregar seus dados. Verifique a conexão e recarregue a página.'); }
   }
 
   initAuth();

@@ -528,6 +528,17 @@
   .btn-main,.wbtn,.oauth-btn,.chip,.day-tab,.workout-tab{transition:transform .12s ease, opacity .2s ease, background .2s ease;}
   .btn-main:active,.wbtn:active,.chip:active{transform:scale(.97);}
   @media (prefers-reduced-motion:reduce){*{animation:none !important; transition:none !important;}}
+#homeView .home-greet{margin-bottom:16px}
+.home-quote{padding:20px;border-radius:20px;background:linear-gradient(125deg,#302047,#181322);border:1px solid #7950a655;color:#eee5ff;margin-bottom:14px;font-size:19px;font-weight:650;line-height:1.4}
+.home-quote small{display:block;color:#bfa0ef;font-size:10px;letter-spacing:2px;margin-bottom:8px}
+.home-section-label{font-size:11px;letter-spacing:1.6px;color:var(--text-dimmer);margin:22px 0 10px;font-weight:700}
+.home-next{width:100%;text-align:left;background:var(--card,#201a29);color:var(--text,#eee);border:1px solid var(--border);border-radius:16px;padding:16px;font:inherit}
+.home-next small{display:block;opacity:.7;margin-top:6px}
+#homeView .today-card{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#homeView .today-card>div{min-width:0}
+.rem-date-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rem-date-grid label{min-width:0;font-size:12px}
+.rem-date-grid input{width:100%;min-width:0;box-sizing:border-box;margin-top:6px}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -577,7 +588,7 @@
 
   <div id="homeView">
     <div class="home-greet"><small id="greetSmall"></small><h1 id="greetName"></h1></div>
-    <div class="today-card" id="todayCard"></div>
+    <div id="homeQuote" class="home-quote"></div><div class="today-card" id="todayCard"></div><div class="home-section-label">PRÓXIMO LEMBRETE</div><button type="button" id="homeNext" class="home-next"></button><div class="home-section-label">MINHA ROTINA</div>
     <div class="menu-grid" id="menuGrid"></div>
   </div>
   <div class="back-bar vhide" id="backBar">‹ Início</div>
@@ -684,7 +695,7 @@
     <div class="card">
       <div class="form-col">
         <input class="fld" type="text" id="remText" placeholder="O que lembrar?">
-        <input class="fld" type="datetime-local" id="remAt">
+        <div class="rem-date-grid"><label>Data da notificação<input class="fld" type="date" id="remDate"></label><label>Horário<input class="fld" type="time" id="remTime"></label></div><label for="remRepeat" class="item-sub">Repetição</label>
         <select class="fld" id="remRepeat"><option value="once">Uma vez</option><option value="daily">Diariamente</option><option value="weekly">Semanalmente</option></select><button class="btn-main" id="remAdd">Adicionar lembrete</button>
         <button class="btn-main btn-ghost" id="remPermBtn">Ativar notificações</button>
       </div>
@@ -1464,6 +1475,12 @@
     byId('greetSmall').textContent = (h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite') + ',';
     byId('greetName').textContent = profile.nickname || 'Bem-vindo';
     const tk = todayISO(), wd = ORDER[(new Date().getDay() + 6) % 7], list = templates[wd] || [], st = completions[tk] || {};
+    const phrases = ['Um dia de cada vez.','Disciplina supera motivação.','Pequenos passos, grandes mudanças.','Faça acontecer.','Seja melhor que ontem.','O progresso começa agora.','Constância é poder.','Continue, mesmo devagar.'];
+    const dayIndex = Math.floor(Date.UTC(new Date().getFullYear(),new Date().getMonth(),new Date().getDate())/86400000);
+    byId('homeQuote').innerHTML = '<small>FOCO DO DIA</small>'+phrases[dayIndex%phrases.length];
+    const upcoming = extra.rem.filter(r=>!r.fired && +new Date(r.at)>Date.now()).sort((a,b)=>a.at.localeCompare(b.at))[0];
+    const next = byId('homeNext'); next.innerHTML = upcoming ? esc(upcoming.text)+'<small>'+fmtDate(upcoming.at.split('T')[0])+' · '+esc(upcoming.at.split('T')[1])+'</small>' : 'Nenhum lembrete próximo<small>Toque para adicionar um lembrete</small>';
+    next.onclick = ()=>setView('lembretes');
     byId('todayCard').innerHTML = `<div><span>${list.filter((_, i) => st[i]).length}/${list.length}</span><small>Missões</small></div><div><span>${water[tk] || 0}/8</span><small>Água</small></div><div><span>${computeStreak()}</span><small>Sequência</small></div>`;
   }
 
@@ -1677,9 +1694,9 @@
 
   // ---- Lembretes ----
   byId('remAdd').onclick = ()=>{
-    const t = byId('remText').value.trim(), at = byId('remAt').value; if(!t || !at) return;
+    const t = byId('remText').value.trim(), date = byId('remDate').value, time = byId('remTime').value; if(!t || !date || !time){ toast('Preencha o lembrete, a data e o horário.'); return; } const at = date+'T'+time; if(+new Date(at)<=Date.now()){toast('Escolha uma data e horário futuros.');return;}
     extra.rem.push({ id:Date.now(), text:t, at, repeat:byId('remRepeat').value, fired:false });
-    byId('remText').value = ''; byId('remAt').value = ''; persist(); renderRem();
+    byId('remText').value = ''; byId('remDate').value = ''; byId('remTime').value = ''; persist(); renderRem(); renderHome(); toast('Lembrete salvo. Abra o app no iPhone para sincronizar.');
   };
   byId('remPermBtn').onclick = async ()=>{
     if(window.habitosNotifications){ await enableNativeNotifications(); return; }

@@ -686,7 +686,7 @@
         <div class="row2"><input class="fld" type="number" step="0.01" id="finVal" placeholder="Valor (R$)"><input class="fld" type="text" id="finDesc" placeholder="Descrição"></div>
         <button class="btn-main" id="finAdd">Adicionar</button>
       </div>
-      <div id="finList"></div>
+      <div id="finList"></div><div class="eyebrow" style="margin:22px 12px 10px"><span>Metas financeiras</span></div><div class="form-col"><input class="fld" id="goalName" placeholder="Nome da meta"><input class="fld" id="goalAmount" type="number" min="0.01" step="0.01" placeholder="Valor objetivo (R$)"><button class="btn-main" id="goalAdd">Criar meta</button></div><div id="goalList"></div>
     </div>
   </div>
 
@@ -1251,6 +1251,25 @@
         <div class="sets-list"></div>
         <div class="exercise-progress"><div class="exercise-progress-fill" style="width:${(doneSets/setCount*100)}%"></div></div>
       `;
+      const history = Object.keys(trainLogs).sort().map(date=>{
+        const sets = trainLogs[date]?.[selectedWorkout]?.[ex.id]?.sets || [];
+        const weights = sets.filter(s=>s.done && s.weight != null && Number.isFinite(Number(s.weight))).map(s=>Number(s.weight));
+        return weights.length ? {date,weight:Math.max(...weights)} : null;
+      }).filter(Boolean);
+      const previous = history.filter(h=>h.date<todayKey).at(-1);
+      const record = history.length ? Math.max(...history.map(h=>h.weight)) : null;
+      const progress = document.createElement('div'); progress.style.cssText='padding:10px 12px;color:var(--text-dimmer);font-size:12px;';
+      progress.innerHTML = 'Último treino: '+(previous ? previous.weight+' kg' : '—')+' · Recorde: '+(record === null ? '—' : record+' kg');
+      const details = document.createElement('details'); details.style.marginTop='8px';
+      const summary = document.createElement('summary'); summary.textContent='Histórico de cargas'; details.appendChild(summary);
+      if(history.length){
+        const points = history.slice(-30), max = Math.max(1,...points.map(p=>p.weight));
+        const chart = document.createElementNS('http://www.w3.org/2000/svg','svg'); chart.setAttribute('viewBox','0 0 280 90'); chart.style.cssText='width:100%;margin-top:10px';
+        const line = document.createElementNS(chart.namespaceURI,'polyline'); line.setAttribute('points',points.map((p,i)=>(10+i*260/Math.max(1,points.length-1))+','+(80-p.weight/max*65)).join(' ')); line.setAttribute('fill','none'); line.setAttribute('stroke','#a78bfa'); line.setAttribute('stroke-width','3'); chart.appendChild(line);
+        points.forEach((p,i)=>{const dot=document.createElementNS(chart.namespaceURI,'circle');dot.setAttribute('cx',10+i*260/Math.max(1,points.length-1));dot.setAttribute('cy',80-p.weight/max*65);dot.setAttribute('r','3');dot.setAttribute('fill','#a78bfa');chart.appendChild(dot);}); details.appendChild(chart);
+        history.slice().reverse().forEach(p=>{const row=document.createElement('div');row.textContent=fmtDate(p.date)+' — '+p.weight+' kg';row.style.padding='5px 0';details.appendChild(row);});
+      }else{const empty=document.createElement('p');empty.textContent='Conclua séries com carga para registrar sua evolução.';details.appendChild(empty);}
+      progress.appendChild(details); wrap.appendChild(progress);
       const setsList = wrap.querySelector('.sets-list');
       entrySets.forEach((s, i)=>{
         const setRow = document.createElement('div');
@@ -1264,7 +1283,7 @@
         `;
         setRow.querySelector('.set-weight').onchange = (e)=>{
           const v = parseFloat(e.target.value);
-          entrySets[i].weight = isNaN(v) ? null : v;
+          entrySets[i].weight = isNaN(v) || v < 0 ? null : v;
           persist();
         };
         setRow.querySelector('.set-check').onclick = ()=>{
@@ -1676,7 +1695,22 @@
     extra.fin.push({ id:Date.now(), date:todayISO(), type:finType, value:v, desc:byId('finDesc').value.trim() || (finType === 'in' ? 'Entrada' : 'Saída') });
     byId('finVal').value = ''; byId('finDesc').value = ''; persist(); renderFin();
   };
+  function renderGoals(){
+    const goals = extra.goals || (extra.goals=[]), box=byId('goalList'); box.innerHTML='';
+    if(!goals.length) box.textContent='Nenhuma meta financeira.';
+    goals.forEach(g=>{
+      const row=document.createElement('div'); row.style.cssText='padding:14px;border-top:1px solid var(--border)';
+      const saved=(g.moves||[]).reduce((sum,m)=>sum+m.cents,0), pct=Math.max(0,Math.min(100,saved/g.target*100));
+      row.innerHTML='<b>'+esc(g.name)+'</b><div class="item-sub">'+brl(saved/100)+' de '+brl(g.target/100)+' · '+Math.round(pct)+'%</div><div style="height:7px;background:#30243e;border-radius:8px;margin:10px 0"><div style="height:100%;width:'+pct+'%;background:#a78bfa;border-radius:8px"></div></div><div class="item-sub">Faltam '+brl(Math.max(0,g.target-saved)/100)+'</div><div class="form-col"><button class="btn-main">Registrar depósito</button><button class="btn-main btn-ghost">Registrar retirada</button><button class="btn-main btn-ghost">Excluir meta</button></div><details><summary>Histórico</summary></details>';
+      const [add,sub,del]=row.querySelectorAll('button');
+      const move=sign=>askText(sign>0?'Valor do depósito (R$)':'Valor da retirada (R$)','',v=>{const cents=Math.round(Number(v)*100);if(!Number.isSafeInteger(cents)||cents<=0||(sign<0&&cents>saved)){toast('Valor inválido.');return;} (g.moves||(g.moves=[])).push({date:todayISO(),cents:sign*cents});persist();renderGoals();},'number');
+      add.onclick=()=>move(1);sub.onclick=()=>move(-1);del.onclick=()=>showConfirm('Excluir esta meta e seu histórico?',()=>{extra.goals=goals.filter(x=>x.id!==g.id);persist();renderGoals();});
+      (g.moves||[]).slice().reverse().forEach(m=>{const d=document.createElement('div');d.textContent=fmtDate(m.date)+' · '+brl(m.cents/100);row.querySelector('details').appendChild(d);});box.appendChild(row);
+    });
+  }
+  byId('goalAdd').onclick=()=>{const name=byId('goalName').value.trim(),target=Math.round(Number(byId('goalAmount').value)*100);if(!name||!Number.isSafeInteger(target)||target<=0){toast('Informe nome e valor válido.');return;} (extra.goals||(extra.goals=[])).push({id:Date.now(),name,target,moves:[]});byId('goalName').value='';byId('goalAmount').value='';persist();renderGoals();};
   function renderFin(){
+    renderGoals();
     const ym = todayISO().slice(0,7);
     const list = extra.fin.filter(f => f.date.startsWith(ym)).sort((a,b)=> b.id - a.id);
     const sum = t => list.filter(f => f.type === t).reduce((a,f)=> a + f.value, 0);
